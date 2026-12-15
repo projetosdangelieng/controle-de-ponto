@@ -402,6 +402,25 @@ def alterar_admin(username, eh_admin):
     finally:
         conn.close()
 
+def alterar_vinculo_usuario(username, id_funcionario):
+    """Vincula um login existente a um funcionário (ou desvincula com None).
+    Login vinculado vira usuário restrito: perde o admin e só lança o
+    próprio ponto, com o nome já selecionado."""
+    conn = conectar()
+    try:
+        if id_funcionario is None:
+            conn.execute("UPDATE usuarios SET id_funcionario = NULL WHERE username = ?", (username,))
+        else:
+            conn.execute("UPDATE usuarios SET id_funcionario = ?, eh_admin = 0 WHERE username = ?",
+                         (int(id_funcionario), username))
+        conn.commit()
+        _limpar_cache(listar_usuarios)
+        return True, "Vínculo atualizado! O usuário precisa sair e entrar de novo para valer."
+    except Exception as e:
+        return False, f"Erro: {e}"
+    finally:
+        conn.close()
+
 def alterar_senha(username, senha_atual, senha_nova):
     """Permite que o próprio usuário troque sua senha, validando a senha atual."""
     conn = conectar()
@@ -849,6 +868,24 @@ def obter_saldos_mes(ano_mes):
         "SELECT id_funcionario, COALESCE(SUM(saldo_decimal), 0.0) AS saldo FROM registros "
         "WHERE strftime('%Y-%m', data) = ? GROUP BY id_funcionario", (ano_mes,))
     return {int(r['id_funcionario']): round(float(r['saldo']), 2) for _, r in df.iterrows()}
+
+def listar_registros_mes(ano_mes):
+    """Registros de todos os funcionários no mês ('AAAA-MM'), numa única
+    consulta. Retorna {id_funcionario: {'AAAA-MM-DD': (entrada, saida, falta)}}."""
+    df = _query_df(
+        "SELECT id_funcionario, data, entrada, saida, falta_injustificada FROM registros "
+        "WHERE strftime('%Y-%m', data) = ?", (ano_mes,))
+    saida = {}
+    for _, r in df.iterrows():
+        saida.setdefault(int(r['id_funcionario']), {})[str(r['data'])[:10]] = (
+            r['entrada'] or "", r['saida'] or "", bool(r['falta_injustificada']))
+    return saida
+
+def primeiro_registro_por_funcionario():
+    """Data do primeiro lançamento de cada funcionário: {id: 'AAAA-MM-DD'}.
+    Usada para não cobrar dias anteriores à entrada do funcionário no sistema."""
+    df = _query_df("SELECT id_funcionario, MIN(data) AS primeiro FROM registros GROUP BY id_funcionario")
+    return {int(r['id_funcionario']): str(r['primeiro'])[:10] for _, r in df.iterrows()}
 
 def listar_fechamentos_mes(ano_mes):
     """Fechamentos de todos os funcionários no mês, numa única consulta.

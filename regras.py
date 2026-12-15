@@ -212,3 +212,34 @@ def valores_por_movimento(datas, movimentos, salario, carga_horaria, divisor=Non
             cache[chave] = valor_hora(sal, carga, div, dias_uteis_mes(ano, mes, feriados))
         saida.append(round(float(mov) * cache[chave], 2))
     return saida
+
+
+def dias_sem_registro(ano, mes, registros, feriados=None, inicio=None, ate=None):
+    """
+    Dias úteis (segunda a sexta, fora feriados cadastrados) do mês em que o
+    funcionário não tem registro completo, para o alerta do fechamento.
+    - registros: {'AAAA-MM-DD': (entrada, saida, falta_injustificada)}
+    - feriados: conjunto de datas 'AAAA-MM-DD' a ignorar
+    - inicio: primeira data a conferir (ex.: primeiro lançamento do funcionário)
+    - ate: última data a conferir (ex.: ontem; dias futuros não contam)
+    Retorna lista de (data 'AAAA-MM-DD', 'Sem registro' | 'Só entrada (sem saída)').
+    Falta injustificada lançada conta como registrada.
+    """
+    from datetime import date as _date
+    feriados = feriados or set()
+    dia = _date(ano, mes, 1)
+    pendentes = []
+    while dia.month == mes:
+        if (inicio is None or dia >= inicio) and (ate is None or dia <= ate) \
+                and dia.weekday() < 5:
+            chave = dia.strftime('%Y-%m-%d')
+            if chave not in feriados:
+                reg = registros.get(chave)
+                if reg is None:
+                    pendentes.append((chave, "Sem registro"))
+                else:
+                    entrada, saida, falta = reg
+                    if not falta and (not entrada or not saida):
+                        pendentes.append((chave, "Só entrada (sem saída)"))
+        dia += timedelta(days=1)
+    return pendentes
