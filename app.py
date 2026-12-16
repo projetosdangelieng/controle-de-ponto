@@ -190,7 +190,8 @@ if menu == "Lançamento Diário":
             elif id_func_travado is not None and id_func_travado in funcionarios_df['id'].values:
                 id_func = int(id_func_travado)
                 func_selecionado = funcionarios_df.loc[funcionarios_df['id'] == id_func, 'nome'].values[0]
-                st.markdown(f"**👤 Funcionário:** {func_selecionado}")
+                # Nome já selecionado e travado: cada usuário só lança o próprio ponto.
+                st.selectbox("👤 Funcionário", [func_selecionado], disabled=True, key="select_func_travado")
             else:
                 st.error("❌ Seu usuário não está vinculado a um funcionário. Contate o administrador.")
                 st.stop()
@@ -239,9 +240,11 @@ if menu == "Lançamento Diário":
                 if eh_admin:
                     entrada_padrao = pd.to_datetime("08:00").time()
                 else:
-                    # Usuário comum: sugere a hora atual de Brasília.
+                    # Usuário comum: já vem com a hora atual de Brasília. A chave
+                    # muda a cada minuto para o campo acompanhar o relógio.
                     entrada_padrao = rg.agora_brasilia().time().replace(second=0, microsecond=0)
-                entrada = st.time_input("Hora de Entrada", value=entrada_padrao, step=timedelta(minutes=1), key="time_ent_unica")
+                chave_ent = "time_ent_unica" if eh_admin else f"time_ent_unica_{entrada_padrao.strftime('%H%M')}"
+                entrada = st.time_input("Hora de Entrada", value=entrada_padrao, step=timedelta(minutes=1), key=chave_ent)
 
                 if not eh_admin:
                     st.caption("🕐 A entrada deve ser registrada no horário atual de Brasília (tolerância de até 10 minutos).")
@@ -315,7 +318,17 @@ if menu == "Lançamento Diário":
             else:
                 st.warning(f"🕒 Entrada registrada às {entrada_bd}. Aguardando finalização...")
 
-                saida = st.time_input("🕑 Hora de Saída", value=pd.to_datetime("17:00").time(), step=timedelta(minutes=1), key="time_saida_fechamento")
+                if eh_admin:
+                    saida_padrao = pd.to_datetime("17:00").time()
+                    chave_sai = "time_saida_fechamento"
+                else:
+                    # Usuário comum: já vem com a hora atual de Brasília (pode ajustar,
+                    # mas não para horário futuro).
+                    saida_padrao = rg.agora_brasilia().time().replace(second=0, microsecond=0)
+                    chave_sai = f"time_saida_fechamento_{saida_padrao.strftime('%H%M')}"
+                saida = st.time_input("🕑 Hora de Saída", value=saida_padrao, step=timedelta(minutes=1), key=chave_sai)
+                if not eh_admin:
+                    st.caption("🕐 Preenchido com o horário atual de Brasília. Não é permitido horário futuro.")
 
                 if eh_admin:
                     ignorar_almoco = st.checkbox("🍽️ Ignorar desconto de almoço", key="chk_almoco_fechamento")
@@ -506,6 +519,25 @@ elif menu == "Ajustes e Saques":
             saldos_mes = db.obter_saldos_mes(ano_mes_f)
             fechs_mes = db.listar_fechamentos_mes(ano_mes_f)
 
+            # Dias úteis sem registro (total ou parcial) de cada funcionário no mês.
+            # Conta até ontem (o dia de hoje ainda está em andamento) e a partir do
+            # primeiro lançamento do funcionário (não cobra antes de ele começar).
+            registros_mes = db.listar_registros_mes(ano_mes_f)
+            primeiros = db.primeiro_registro_por_funcionario()
+            feriados_f = _feriados_set()
+            ontem_f = rg.hoje_brasilia() - timedelta(days=1)
+            pendencias = {}
+            for _, fr in funcionarios_df.iterrows():
+                fid = int(fr['id'])
+                ini = primeiros.get(fid)
+                ini = date.fromisoformat(ini) if ini else None
+                if ini is None:
+                    continue  # nunca lançou ponto: nada a cobrar
+                pend = rg.dias_sem_registro(ano_f, mes_f, registros_mes.get(fid, {}),
+                                            feriados_f, inicio=ini, ate=ontem_f)
+                if pend:
+                    pendencias[fr['nome']] = pend
+
             linhas_fech = []
             abertos = []
             no_banco = []
@@ -525,9 +557,30 @@ elif menu == "Ajustes e Saques":
                 linhas_fech.append({
                     "Funcionário": fr['nome'],
                     "Saldo do mês (h)": round(float(saldos_mes.get(fid, 0.0)), 2),
+                    "Dias sem registro": len(pendencias.get(fr['nome'], [])),
                     "Situação": situacao,
                 })
             st.dataframe(linhas_fech, use_container_width=True, hide_index=True)
+
+            if pendencias:
+                total_pend = sum(len(v) for v in pendencias.values())
+                st.warning(
+                    f"⚠️ {len(pendencias)} funcionário(s) com {total_pend} dia(s) útil(eis) sem registro "
+                    f"completo em {mes_fech}. Confira antes de fechar o mês "
+                    "(sábados, domingos e feriados cadastrados não entram).")
+                dias_sem = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+                for nome_p, dias_p in pendencias.items():
+                    with st.expander(f"🔎 {nome_p}: {len(dias_p)} dia(s)"):
+                        st.dataframe(
+                            [{"Data": d[8:10] + "/" + d[5:7] + "/" + d[:4],
+                              "Dia": dias_sem[date.fromisoformat(d).weekday()],
+                              "Pendência": tipo}
+                             for d, tipo in dias_p],
+                            use_container_width=True, hide_index=True)
+                st.caption("Para corrigir, use o Lançamento Diário na data indicada "
+                           "(ponto completo, saída ou falta injustificada).")
+            else:
+                st.success(f"✅ Nenhum dia útil sem registro em {mes_fech}.")
 
             if not abertos:
                 st.info("Todos os funcionários já estão fechados neste mês.")
@@ -540,6 +593,11 @@ elif menu == "Ajustes e Saques":
                 else:
                     selecionados = st.multiselect("Funcionários", abertos, key=f"fech_sel_{ano_mes_f}")
 
+                sel_pend = [n for n in selecionados if n in pendencias]
+                if sel_pend:
+                    st.error("⚠️ Entre os selecionados há dias sem registro: "
+                             + ", ".join(f"{n} ({len(pendencias[n])})" for n in sel_pend)
+                             + ". Fechar assim pode deixar o saldo do mês incompleto.")
                 confirma_fech = st.checkbox(
                     "Confirmo o fechamento deste mês para os selecionados (não há estorno automático)",
                     key=f"conf_fech_{ano_mes_f}")
@@ -1087,6 +1145,31 @@ elif menu == "Configurações":
                         "eh_admin": st.column_config.CheckboxColumn("Admin?")
                     }
                 )
+
+                for txt_v in st.session_state.pop("vinc_msg", []):
+                    st.success(txt_v)
+                with st.expander("🔗 Vincular usuário a um funcionário"):
+                    st.caption("Usuário vinculado entra com o próprio nome já selecionado e travado, "
+                               "e deixa de ser administrador. Escolha 'Nenhum' para desvincular.")
+                    alvo_v = st.selectbox("Usuário", usuarios_df['username'].tolist(), key="vinc_user")
+                    funcs_v = _listar_funcionarios()
+                    opc_v = ["🔧 Nenhum"] + funcs_v['nome'].tolist()
+                    atual_v = usuarios_df.loc[usuarios_df['username'] == alvo_v, 'funcionario_vinculado']
+                    atual_v = atual_v.values[0] if len(atual_v) else "—"
+                    func_v = st.selectbox("Funcionário", opc_v,
+                                          index=opc_v.index(atual_v) if atual_v in opc_v else 0,
+                                          key=f"vinc_func_{alvo_v}")
+                    if alvo_v == st.session_state["usuario_logado"] and func_v != "🔧 Nenhum":
+                        st.warning("⚠️ Vincular o seu próprio login remove o seu acesso de administrador.")
+                    if st.button("💾 Salvar vínculo", key="btn_vinc"):
+                        id_v = None if func_v == "🔧 Nenhum" else int(
+                            funcs_v.loc[funcs_v['nome'] == func_v, 'id'].values[0])
+                        ok_v, msg_v = db.alterar_vinculo_usuario(alvo_v, id_v)
+                        if ok_v:
+                            st.session_state["vinc_msg"] = [f"✅ {alvo_v}: {msg_v}"]
+                            st.rerun()
+                        else:
+                            st.error(f"❌ {msg_v}")
 
         else:
             st.warning("⚠️ Apenas administradores podem gerenciar usuários.")
