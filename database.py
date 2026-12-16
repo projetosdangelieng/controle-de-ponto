@@ -402,22 +402,34 @@ def alterar_admin(username, eh_admin):
     finally:
         conn.close()
 
-def alterar_vinculo_usuario(username, id_funcionario):
-    """Vincula um login existente a um funcionário (ou desvincula com None).
-    Login vinculado vira usuário restrito: perde o admin e só lança o
-    próprio ponto, com o nome já selecionado."""
+def alterar_vinculo_usuario(username, id_funcionario, eh_admin=False):
+    """Vincula um login existente a um funcionário (ou desvincula com None) e
+    define se ele é administrador. Usuário comum vinculado lança só o próprio
+    ponto (nome travado); admin vinculado continua admin, com o próprio nome
+    já selecionado no lançamento."""
     conn = conectar()
     try:
-        if id_funcionario is None:
-            conn.execute("UPDATE usuarios SET id_funcionario = NULL WHERE username = ?", (username,))
-        else:
-            conn.execute("UPDATE usuarios SET id_funcionario = ?, eh_admin = 0 WHERE username = ?",
-                         (int(id_funcionario), username))
+        conn.execute("UPDATE usuarios SET id_funcionario = ?, eh_admin = ? WHERE username = ?",
+                     (None if id_funcionario is None else int(id_funcionario), 1 if eh_admin else 0, username))
         conn.commit()
         _limpar_cache(listar_usuarios)
         return True, "Vínculo atualizado! O usuário precisa sair e entrar de novo para valer."
     except Exception as e:
         return False, f"Erro: {e}"
+    finally:
+        conn.close()
+
+def login_bloqueado(id_funcionario):
+    """True se o login está vinculado a um funcionário desligado (inativo)."""
+    if id_funcionario is None:
+        return False
+    conn = conectar()
+    try:
+        row = conn.execute("SELECT COALESCE(ativo, 1) FROM funcionarios WHERE id = ?",
+                           (int(id_funcionario),)).fetchone()
+        return row is not None and int(row[0]) == 0
+    except Exception:
+        return False
     finally:
         conn.close()
 
@@ -693,6 +705,9 @@ def deletar_funcionario(id_funcionario):
                 cols_fk.add("id_funcionario")
             for col in cols_fk:
                 if t == "usuarios":
+                    # Login de usuário comum some junto com o funcionário;
+                    # login de administrador é mantido, só perde o vínculo.
+                    conn.execute(f'DELETE FROM "{t}" WHERE "{col}" = ? AND COALESCE(eh_admin, 0) = 0', (id_funcionario,))
                     conn.execute(f'UPDATE "{t}" SET "{col}" = NULL WHERE "{col}" = ?', (id_funcionario,))
                 else:
                     conn.execute(f'DELETE FROM "{t}" WHERE "{col}" = ?', (id_funcionario,))
@@ -703,6 +718,7 @@ def deletar_funcionario(id_funcionario):
         return False, str(e)
     finally:
         _limpar_cache(listar_funcionarios)
+        _limpar_cache(listar_usuarios)
         conn.close()
 
 # ============= FUNÇÕES DE REGISTROS =============

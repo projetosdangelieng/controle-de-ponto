@@ -105,7 +105,9 @@ if st.session_state["usuario_logado"] is None:
 
         if col_btn[0].button("🔓 Entrar", type="primary", use_container_width=True):
             sucesso, username, eh_admin, id_funcionario = db.autenticar_usuario(usuario_login, senha_login)
-            if sucesso:
+            if sucesso and not eh_admin and db.login_bloqueado(id_funcionario):
+                st.error("⛔ Acesso bloqueado: o funcionário vinculado a este usuário está desligado. Fale com o administrador.")
+            elif sucesso:
                 st.session_state["usuario_logado"] = username
                 st.session_state["eh_admin"] = eh_admin
                 st.session_state["id_funcionario"] = id_funcionario
@@ -181,9 +183,13 @@ if menu == "Lançamento Diário":
 
         with col1:
             if eh_admin:
+                # Admin vinculado: a lista já abre no próprio nome, mas pode trocar.
+                ids_lista = [int(x) for x in funcionarios_df['id'].tolist()]
+                idx_proprio = ids_lista.index(int(id_func_travado)) if id_func_travado is not None and int(id_func_travado) in ids_lista else 0
                 func_selecionado = st.selectbox(
                     "👤 Funcionário",
                     funcionarios_df['nome'].tolist(),
+                    index=idx_proprio,
                     key="select_func"
                 )
                 id_func = int(funcionarios_df.loc[funcionarios_df['nome'] == func_selecionado, 'id'].values[0])
@@ -967,8 +973,8 @@ elif menu == "Configurações":
                 st.divider()
                 st.subheader("🚪 Desligar, Reativar ou Excluir Funcionário")
                 st.caption("**Desligar** tira o funcionário das telas de lançamento e de ajustes, mas mantém todo o "
-                           "histórico de horas nos relatórios (recomendado para demitidos). **Excluir definitivamente** "
-                           "apaga o funcionário e TODO o histórico dele, sem volta — faça um backup antes.")
+                           "histórico de horas nos relatórios (recomendado para demitidos); o login dele fica bloqueado até reativar. **Excluir definitivamente** "
+                           "apaga o funcionário, o login dele e TODO o histórico, sem volta — faça um backup antes.")
                 rotulos_func = {
                     (r["nome"] if r["ativo"] == 1 else f"{r['nome']} (desligado)"): int(r["id"])
                     for _, r in todos_func_df.iterrows()
@@ -1149,8 +1155,9 @@ elif menu == "Configurações":
                 for txt_v in st.session_state.pop("vinc_msg", []):
                     st.success(txt_v)
                 with st.expander("🔗 Vincular usuário a um funcionário"):
-                    st.caption("Usuário vinculado entra com o próprio nome já selecionado e travado, "
-                               "e deixa de ser administrador. Escolha 'Nenhum' para desvincular.")
+                    st.caption("Usuário comum vinculado entra com o próprio nome já selecionado e travado. "
+                               "Administrador vinculado continua admin, com o próprio nome já selecionado "
+                               "(pode trocar). Escolha 'Nenhum' para desvincular.")
                     alvo_v = st.selectbox("Usuário", usuarios_df['username'].tolist(), key="vinc_user")
                     funcs_v = _listar_funcionarios()
                     opc_v = ["🔧 Nenhum"] + funcs_v['nome'].tolist()
@@ -1159,17 +1166,36 @@ elif menu == "Configurações":
                     func_v = st.selectbox("Funcionário", opc_v,
                                           index=opc_v.index(atual_v) if atual_v in opc_v else 0,
                                           key=f"vinc_func_{alvo_v}")
-                    if alvo_v == st.session_state["usuario_logado"] and func_v != "🔧 Nenhum":
-                        st.warning("⚠️ Vincular o seu próprio login remove o seu acesso de administrador.")
+                    admin_atual_v = bool(usuarios_df.loc[usuarios_df['username'] == alvo_v, 'eh_admin'].values[0])
+                    proprio_v = alvo_v == st.session_state["usuario_logado"]
+                    admin_v = st.checkbox("Administrador", value=admin_atual_v or proprio_v,
+                                          disabled=proprio_v, key=f"vinc_admin_{alvo_v}",
+                                          help="Você não pode tirar o seu próprio acesso de administrador.")
                     if st.button("💾 Salvar vínculo", key="btn_vinc"):
                         id_v = None if func_v == "🔧 Nenhum" else int(
                             funcs_v.loc[funcs_v['nome'] == func_v, 'id'].values[0])
-                        ok_v, msg_v = db.alterar_vinculo_usuario(alvo_v, id_v)
+                        ok_v, msg_v = db.alterar_vinculo_usuario(alvo_v, id_v, admin_v or proprio_v)
                         if ok_v:
                             st.session_state["vinc_msg"] = [f"✅ {alvo_v}: {msg_v}"]
                             st.rerun()
                         else:
                             st.error(f"❌ {msg_v}")
+
+                with st.expander("🗑️ Excluir usuário"):
+                    st.caption("Apaga só o login. O funcionário e o histórico de horas continuam.")
+                    outros_u = [u for u in usuarios_df['username'].tolist() if u != st.session_state["usuario_logado"]]
+                    if not outros_u:
+                        st.info("Não há outros usuários para excluir.")
+                    else:
+                        alvo_del = st.selectbox("Usuário", outros_u, key="del_user_sel")
+                        conf_del = st.checkbox(f"Confirmo excluir o login {alvo_del}", key=f"del_user_conf_{alvo_del}")
+                        if st.button("🗑️ Excluir usuário", key="btn_del_user", disabled=not conf_del):
+                            ok_d, msg_d = db.deletar_usuario(alvo_del)
+                            if ok_d:
+                                st.session_state["vinc_msg"] = [f"✅ {alvo_del}: {msg_d}"]
+                                st.rerun()
+                            else:
+                                st.error(f"❌ {msg_d}")
 
         else:
             st.warning("⚠️ Apenas administradores podem gerenciar usuários.")
