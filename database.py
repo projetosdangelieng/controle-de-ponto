@@ -296,6 +296,12 @@ def inicializar_banco():
     if 'id_funcionario' not in colunas_usuarios:
         c.execute("ALTER TABLE usuarios ADD COLUMN id_funcionario INTEGER REFERENCES funcionarios(id)")
 
+    # Migração: marca de "dia de compensação" nos registros (sábado/domingo/feriado
+    # trabalhado sem multiplicador). Registros existentes ficam com 0.
+    c.execute("PRAGMA table_info(registros)")
+    if 'compensacao' not in [col[1] for col in c.fetchall()]:
+        c.execute("ALTER TABLE registros ADD COLUMN compensacao INTEGER DEFAULT 0")
+
     # Migração: carga horária diária por funcionário (padrão 8h para os existentes).
     conn.close()
     _garantir_colunas_funcionarios()
@@ -555,13 +561,14 @@ def _recalcular_registros(conn, id_funcionario, desde=None):
     vig = _listar_vigencias_conn(conn, id_funcionario)
     fer_df = listar_feriados()
     feriados = set(fer_df['data'].astype(str).tolist()) if not fer_df.empty else set()
-    sql = "SELECT id, data, entrada, saida, descontou_almoco, falta_injustificada FROM registros WHERE id_funcionario = ?"
+    sql = ("SELECT id, data, entrada, saida, descontou_almoco, falta_injustificada, compensacao "
+           "FROM registros WHERE id_funcionario = ?")
     params = [id_funcionario]
     if desde:
         sql += " AND data >= ?"
         params.append(str(desde)[:10])
     qtd = 0
-    for reg_id, data, ent, sai, desc_alm, falta in conn.execute(sql, tuple(params)).fetchall():
+    for reg_id, data, ent, sai, desc_alm, falta, comp in conn.execute(sql, tuple(params)).fetchall():
         carga = float(rg.parametros_na_data(str(data), base, vig)[0])
         if falta:
             novo, novo_desc = -carga, False
@@ -570,7 +577,8 @@ def _recalcular_registros(conn, id_funcionario, desde=None):
             h1, m1 = map(int, ent.split(':')); h2, m2 = map(int, sai.split(':'))
             span = (h2 * 60 + m2) - (h1 * 60 + m1)
             ignorar = (not desc_alm) and span > 360
-            novo, novo_desc = rg.calcular_saldo(ent, sai, str(data), str(data) in feriados, ignorar, carga)
+            novo, novo_desc = rg.calcular_saldo(ent, sai, str(data), str(data) in feriados, ignorar, carga,
+                                               bool(comp))
         else:
             continue
         conn.execute("UPDATE registros SET saldo_decimal = ?, descontou_almoco = ? WHERE id = ?",
@@ -723,14 +731,17 @@ def deletar_funcionario(id_funcionario):
 
 # ============= FUNÇÕES DE REGISTROS =============
 
-def registrar_ponto(data, id_funcionario, entrada, saida, saldo_decimal, descontou_almoco, falta_injustificada):
+def registrar_ponto(data, id_funcionario, entrada, saida, saldo_decimal, descontou_almoco, falta_injustificada,
+                    compensacao=False):
     """Registra um ponto (entrada/saída)."""
     conn = conectar()
     try:
         conn.execute("""
-            INSERT INTO registros (data, id_funcionario, entrada, saida, saldo_decimal, descontou_almoco, falta_injustificada)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (data, id_funcionario, entrada, saida, saldo_decimal, descontou_almoco, falta_injustificada))
+            INSERT INTO registros (data, id_funcionario, entrada, saida, saldo_decimal, descontou_almoco,
+                                   falta_injustificada, compensacao)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (data, id_funcionario, entrada, saida, saldo_decimal, descontou_almoco, falta_injustificada,
+              1 if compensacao else 0))
         conn.commit()
         return True
     except sqlite3.IntegrityError:
@@ -755,15 +766,15 @@ def registrar_entrada(data, id_funcionario, entrada):
     finally:
         conn.close()
 
-def registrar_saida(data, id_funcionario, saida, saldo_decimal, descontou_almoco):
+def registrar_saida(data, id_funcionario, saida, saldo_decimal, descontou_almoco, compensacao=False):
     """Registra a saída e calcula o saldo."""
     conn = conectar()
     try:
         conn.execute("""
             UPDATE registros
-            SET saida = ?, saldo_decimal = ?, descontou_almoco = ?
+            SET saida = ?, saldo_decimal = ?, descontou_almoco = ?, compensacao = ?
             WHERE data = ? AND id_funcionario = ?
-        """, (saida, saldo_decimal, descontou_almoco, data, id_funcionario))
+        """, (saida, saldo_decimal, descontou_almoco, 1 if compensacao else 0, data, id_funcionario))
         conn.commit()
         return True
     except Exception as e:
@@ -774,20 +785,24 @@ def registrar_saida(data, id_funcionario, saida, saldo_decimal, descontou_almoco
 def obter_registro_diario(data, id_funcionario):
     """Obtém o registro de um funcionário em uma data específica."""
     conn = conectar()
-    cursor = conn.execute("SELECT entrada, saida, falta_injustificada FROM registros WHERE data = ? AND id_funcionario = ?", (data, id_funcionario))
+    cursor = conn.execute("SELECT entrada, saida, falta_injustificada, compensacao FROM registros "
+                          "WHERE data = ? AND id_funcionario = ?", (data, id_funcionario))
     row = cursor.fetchone()
     conn.close()
     return row
 
-def atualizar_ponto_completo(data, id_funcionario, entrada, saida, saldo_decimal, descontou_almoco, falta_injustificada):
+def atualizar_ponto_completo(data, id_funcionario, entrada, saida, saldo_decimal, descontou_almoco, falta_injustificada,
+                             compensacao=False):
     """Atualiza um ponto completo (edição/correção)."""
     conn = conectar()
     try:
         conn.execute("""
             UPDATE registros
-            SET entrada = ?, saida = ?, saldo_decimal = ?, descontou_almoco = ?, falta_injustificada = ?
+            SET entrada = ?, saida = ?, saldo_decimal = ?, descontou_almoco = ?, falta_injustificada = ?,
+                compensacao = ?
             WHERE data = ? AND id_funcionario = ?
-        """, (entrada, saida, saldo_decimal, descontou_almoco, falta_injustificada, data, id_funcionario))
+        """, (entrada, saida, saldo_decimal, descontou_almoco, falta_injustificada, 1 if compensacao else 0,
+              data, id_funcionario))
         conn.commit()
         return True
     except Exception as e:
