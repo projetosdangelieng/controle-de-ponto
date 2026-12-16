@@ -104,10 +104,18 @@ def dia_bloqueado_para_usuario(data_str, is_feriado=False):
     return False, ""
 
 
-def calcular_saldo(entrada_str, saida_str, data_str, is_feriado=False, ignorar_almoco=False, carga_horaria=8.0):
+def dia_sem_expediente(data_str, is_feriado=False):
+    """Sábado, domingo ou feriado (dias em que a meta é 0h e há multiplicador)."""
+    return is_feriado or datetime.strptime(data_str, '%Y-%m-%d').weekday() >= 5
+
+
+def calcular_saldo(entrada_str, saida_str, data_str, is_feriado=False, ignorar_almoco=False, carga_horaria=8.0,
+                   compensacao=False):
     """
     Calcula o saldo de horas decimais do dia baseado nas regras de negócio estabelecidas.
     carga_horaria: meta diária do funcionário em horas (8h padrão; 6h etc.).
+    compensacao: em sábado, domingo ou feriado trabalhado como compensação, as
+    horas contam 1x (sem 1,7 / 2x), com meta 0h. Em dia útil não muda nada.
     O desconto automático de 1h de almoço vale para todos: se a permanência
     passar de 6h, desconta 1h de intervalo, qualquer que seja a carga horária.
     """
@@ -130,7 +138,10 @@ def calcular_saldo(entrada_str, saida_str, data_str, is_feriado=False, ignorar_a
     dia_semana = data_obj.weekday()
     
     # Multiplicadores e Meta Diária
-    if dia_semana == 6 or is_feriado:
+    if compensacao and (dia_semana >= 5 or is_feriado):
+        horas_computadas = horas_trabalhadas  # compensação: sem multiplicador
+        meta = 0.0
+    elif dia_semana == 6 or is_feriado:
         horas_computadas = horas_trabalhadas * 2.0  # +100%
         meta = 0.0
     elif dia_semana == 5:

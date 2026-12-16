@@ -222,6 +222,8 @@ if menu == "Lançamento Diário":
                 st.stop()
 
         registro_atual = db.obter_registro_diario(data_str, id_func)
+        # Sábado, domingo ou feriado: o administrador pode marcar como compensação.
+        sem_expediente = rg.dia_sem_expediente(data_str, db.verificar_feriado(data_str))
 
         if registro_atual is None:
             # === NENHUM REGISTRO ENCONTRADO ===
@@ -278,6 +280,8 @@ if menu == "Lançamento Diário":
                     saida = st.time_input("🕑 Saída", value=pd.to_datetime("17:00").time(), step=timedelta(minutes=1), key="time_sai_comp")
 
                 ignorar_almoco = st.checkbox("🍽️ Ignorar desconto automático de almoço", key="chk_almoco_comp")
+                compensacao = st.checkbox("🔁 Compensação (contar as horas sem 1,7 / 2x)", key="chk_comp_comp",
+                                          help="Marque quando o sábado, domingo ou feriado foi trabalhado para compensar horas. As horas contam 1x, sem multiplicador.") if sem_expediente else False
 
                 if ignorar_almoco:
                     senha_digitada = st.text_input("Senha (obrigatória para ignorar almoço)", type="password", key="senha_comp")
@@ -296,8 +300,10 @@ if menu == "Lançamento Diário":
                         is_feriado = db.verificar_feriado(data_str)
                         ent_str = entrada.strftime('%H:%M')
                         sai_str = saida.strftime('%H:%M')
-                        saldo, desc_almoco = rg.calcular_saldo(ent_str, sai_str, data_str, is_feriado, ignorar_almoco, carga_func)
-                        if db.registrar_ponto(data_str, id_func, ent_str, sai_str, saldo, desc_almoco, False):
+                        saldo, desc_almoco = rg.calcular_saldo(ent_str, sai_str, data_str, is_feriado, ignorar_almoco, carga_func,
+                                                               compensacao)
+                        if db.registrar_ponto(data_str, id_func, ent_str, sai_str, saldo, desc_almoco, False,
+                                              compensacao):
                             st.success(f"✅ Salvo! Saldo: {saldo} horas")
                             st.rerun()
                         else:
@@ -315,12 +321,13 @@ if menu == "Lançamento Diário":
 
         else:
             # === REGISTRO EXISTENTE ===
-            entrada_bd, saida_bd, falta_bd = registro_atual
+            entrada_bd, saida_bd, falta_bd, comp_bd = registro_atual
 
             if falta_bd:
                 st.error("❌ Falta injustificada registrada para esta data.")
             elif saida_bd != "":
-                st.success(f"✅ Ponto finalizado! (Entrada: {entrada_bd} | Saída: {saida_bd})")
+                st.success(f"✅ Ponto finalizado! (Entrada: {entrada_bd} | Saída: {saida_bd})"
+                           + (" · 🔁 Compensação (sem multiplicador)" if comp_bd else ""))
             else:
                 st.warning(f"🕒 Entrada registrada às {entrada_bd}. Aguardando finalização...")
 
@@ -338,7 +345,10 @@ if menu == "Lançamento Diário":
 
                 if eh_admin:
                     ignorar_almoco = st.checkbox("🍽️ Ignorar desconto de almoço", key="chk_almoco_fechamento")
+                    compensacao = st.checkbox("🔁 Compensação (contar as horas sem 1,7 / 2x)", value=bool(comp_bd), key="chk_comp_fechamento",
+                                              help="Marque quando o sábado, domingo ou feriado foi trabalhado para compensar horas. As horas contam 1x, sem multiplicador.") if sem_expediente else False
                 else:
+                    compensacao = False
                     # Apenas administradores podem ignorar o desconto de almoço.
                     ignorar_almoco = False
 
@@ -356,9 +366,10 @@ if menu == "Lançamento Diário":
                     else:
                         is_feriado = db.verificar_feriado(data_str)
                         sai_str = saida.strftime('%H:%M')
-                        saldo, desc_almoco = rg.calcular_saldo(entrada_bd, sai_str, data_str, is_feriado, ignorar_almoco, carga_func)
+                        saldo, desc_almoco = rg.calcular_saldo(entrada_bd, sai_str, data_str, is_feriado, ignorar_almoco, carga_func,
+                                                               compensacao)
 
-                        if db.registrar_saida(data_str, id_func, sai_str, saldo, desc_almoco):
+                        if db.registrar_saida(data_str, id_func, sai_str, saldo, desc_almoco, compensacao):
                             st.success(f"✅ Ponto fechado! Saldo: {saldo} horas")
                             st.rerun()
                         else:
@@ -389,6 +400,8 @@ if menu == "Lançamento Diário":
 
                     nova_falta = st.checkbox(f"Converter em Falta Injustificada (-{carga_txt}h)", value=bool(falta_bd), key="edit_falta")
                     ign_almoco_edit = st.checkbox("Ignorar almoço na correção", key="edit_almoco")
+                    comp_edit = st.checkbox("🔁 Compensação (contar as horas sem 1,7 / 2x)", value=bool(comp_bd), key="edit_comp",
+                                            help="Marque quando o sábado, domingo ou feriado foi trabalhado para compensar horas. As horas contam 1x, sem multiplicador.") if sem_expediente else False
 
                     st.divider()
                     st.markdown("**🔐 Confirmação de Segurança**")
@@ -411,9 +424,11 @@ if menu == "Lançamento Diário":
                                 is_feriado = db.verificar_feriado(data_str)
                                 ent_edit = nova_entrada.strftime('%H:%M')
                                 sai_edit = nova_saida.strftime('%H:%M')
-                                saldo_edit, desc_almoco_edit = rg.calcular_saldo(ent_edit, sai_edit, data_str, is_feriado, ign_almoco_edit, carga_func)
+                                saldo_edit, desc_almoco_edit = rg.calcular_saldo(ent_edit, sai_edit, data_str, is_feriado, ign_almoco_edit, carga_func,
+                                                                                 comp_edit)
 
-                            if db.atualizar_ponto_completo(data_str, id_func, ent_edit, sai_edit, saldo_edit, desc_almoco_edit, nova_falta):
+                            if db.atualizar_ponto_completo(data_str, id_func, ent_edit, sai_edit, saldo_edit, desc_almoco_edit, nova_falta,
+                                                           comp_edit and not nova_falta):
                                 st.success("✅ Registro corrigido!")
                                 st.rerun()
                             else:
@@ -1247,6 +1262,7 @@ elif menu == "Configurações":
         #### 📋 Regras de Cálculo:
         - **Segunda a Sexta:** 1x (meta: a carga horária de cada funcionário, 8h por padrão)
         - **Sábado:** 1.7x (meta: 0h)
+        - **Compensação:** sábado, domingo ou feriado marcado como compensação conta 1x (meta: 0h)
         - **Domingo/Feriado:** 2x (meta: 0h)
         - **Almoço:** Desconto automático de 1h se intervalo > 6h
         - **Valor em R$ (somente admin):** saldo em horas × valor da hora, onde valor da hora = salário ÷ (dias úteis do mês × carga diária), descontando feriados cadastrados; cada lançamento usa o mês da sua data. Opcionalmente, divisor fixo por funcionário
