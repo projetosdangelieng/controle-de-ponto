@@ -2,8 +2,17 @@ import streamlit as st
 import database as db
 import regras as rg
 import utils as ut
+import importlib
 from datetime import date, timedelta
 import pandas as pd
+
+# Após um deploy, o Streamlit Cloud pode continuar com versões antigas de
+# regras.py / database.py em memória enquanto roda o app.py novo. Se faltar
+# algo novo, recarrega o módulo do disco em vez de quebrar a tela.
+if not hasattr(rg, "dia_sem_expediente"):
+    rg = importlib.reload(rg)
+if "compensacao" not in db.registrar_saida.__code__.co_varnames:
+    db = importlib.reload(db)
 
 # Meses em português para exibição amigável nos filtros
 NOMES_MESES = {
@@ -48,12 +57,22 @@ def _migrar_colunas_funcionarios():
     getattr(db.listar_funcionarios, "clear", lambda: None)()
 
 
+def _migrar_coluna_compensacao():
+    """Cria registros.compensacao se faltar (mesmo motivo de _migrar_colunas_funcionarios)."""
+    conn = db.conectar()
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(registros)").fetchall()]
+    if "compensacao" not in cols:
+        conn.execute("ALTER TABLE registros ADD COLUMN compensacao INTEGER DEFAULT 0")
+    conn.close()
+
+
 @st.cache_resource
-def _inicializar_banco_uma_vez(versao_schema=6):
+def _inicializar_banco_uma_vez(versao_schema=7):
     # versao_schema: mude o número ao alterar o banco, para invalidar o cache
     # e forçar a migração mesmo sem reiniciar o app.
     db.inicializar_banco()
     _migrar_colunas_funcionarios()
+    _migrar_coluna_compensacao()
     return True
 
 
